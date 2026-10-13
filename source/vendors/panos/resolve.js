@@ -336,4 +336,5 @@ registerVendor({
   parse: parsePanOSConfig,
   buildRuleset: panBuildRuleset,
   detectRole: detectPanRole,
+  buildInventory: buildPanVpnInventory, // vpn-resolve.js
 });
