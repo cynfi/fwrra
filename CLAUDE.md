@@ -115,6 +115,14 @@ source/
                                   # resolved.negated (complement breadth +
                                   # geofence buyback, see below), panBuildRuleset,
                                   # and detectPanOSConfig() + registerVendor()
+      vpn-parser.js              # parsePanOSVpnSet / parsePanOSVpnXml -> config.vpn:
+                                  # IKE/IPsec crypto profiles, IKE gateways, IPsec
+                                  # tunnels + proxy-IDs, tunnel interfaces/zones,
+                                  # tunnel routes (virtual- and logical-router),
+                                  # GlobalProtect gateways/portals. Identical shape
+                                  # from set and XML; secrets never read.
+      vpn-resolve.js             # buildPanVpnInventory: tunnel + GP groups, crypto
+                                  # findings (PANOS_VPN_CHECKS), reused zone rules
   ui.js                        # all DOM code: file handling, table
                                 # rendering, sort/filter, expand/collapse,
                                 # CSV export. Vendor-neutral — calls
@@ -444,6 +452,16 @@ with them unless a vendor's model genuinely doesn't fit:
   risk toggle.
   RADIUS/LDAP-supplied attributes are not visible in the config; the findings
   section says so.
+- **PAN-OS VPN inventory.** Site-to-site IPsec tunnels and GlobalProtect gateways
+  are `groups` sections in the VPN tab ("VPN tunnels"). Crypto/config weaknesses
+  (weak ciphers/hashes/DH groups, no PFS, IKEv1 aggressive, long lifetimes,
+  dynamic peer + PSK, ...) are **findings only - never scored** (user governance
+  decision); thresholds live in `PANOS_VPN_CHECKS`. A referenced `default` profile
+  missing from the export resolves to PAN-OS's documented built-in values and is
+  flagged. Access rules per tunnel/gateway are the rows `panBuildRuleset()`
+  already scored whose `fromZones`/`toZones` name the tunnel zone (re-id'd from
+  100000); rules on zone `any` are counted, not repeated. Pre-shared keys and
+  certificate bodies are never read.
 - **Version.** `VERSION` in `build.js` is stamped into every build's `<title>`
   and header (`{{VERSION}}` in `template.html`). Bump it on each release.
 

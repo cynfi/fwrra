@@ -56,6 +56,14 @@ codebase is laid out.
   trailing `Source Group` / `Destination Group` columns. The on-screen tables
   keep the compact `NAME [n members]` form.
 
+- For Palo Alto PAN-OS, a **VPN tunnels** tab enumerates every site-to-site
+  IPsec tunnel (IKE gateway, crypto profiles, proxy-IDs / routed networks, tunnel
+  zone and the security rules governing it) and every GlobalProtect gateway
+  (client configs, IP pools, split tunneling), with findings such as weak
+  ciphers, no PFS, IKEv1 aggressive mode, long lifetimes or a dynamic peer with a
+  pre-shared key. Works from either the `set` format or the XML export;
+  pre-shared keys and certificates are never read.
+
 ## What it doesn't do
 
 - **NAT is out of scope.** This is a rule risk-analysis tool, not a NAT or
