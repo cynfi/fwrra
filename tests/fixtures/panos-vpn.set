@@ -1,0 +1,115 @@
+set zone untrust network layer3 [ ethernet1/1 ]
+set zone trust network layer3 [ ethernet1/2 ]
+set zone vpn-hq network layer3 [ tunnel.1 ]
+set zone vpn-legacy network layer3 [ tunnel.2 ]
+set zone gp-users network layer3 [ tunnel.10 ]
+set network interface ethernet ethernet1/1 layer3 ip 203.0.113.2/24
+set network interface ethernet ethernet1/2 layer3 ip 10.0.0.1/24
+set network interface tunnel units tunnel.1 ip [ 10.255.1.1/30 ]
+set network interface tunnel units tunnel.2
+set network interface tunnel units tunnel.3
+set network interface tunnel units tunnel.10
+set network virtual-router default routing-table ip static-route default-route destination 0.0.0.0/0 interface ethernet1/1
+set network virtual-router default routing-table ip static-route to-hq destination 172.16.0.0/16 interface tunnel.1
+set network logical-router lr1 vrf default routing-table ip static-route to-hq2 destination 172.17.0.0/16 interface tunnel.1
+set network ike crypto-profiles ike-crypto-profiles strong-ike encryption [ aes-256-cbc ]
+set network ike crypto-profiles ike-crypto-profiles strong-ike hash [ sha384 ]
+set network ike crypto-profiles ike-crypto-profiles strong-ike dh-group [ group20 ]
+set network ike crypto-profiles ike-crypto-profiles strong-ike lifetime hours 8
+set network ike crypto-profiles ike-crypto-profiles weak-ike encryption [ 3des ]
+set network ike crypto-profiles ike-crypto-profiles weak-ike hash [ sha1 ]
+set network ike crypto-profiles ike-crypto-profiles weak-ike dh-group [ group2 ]
+set network ike crypto-profiles ike-crypto-profiles weak-ike lifetime hours 48
+set network ike crypto-profiles ipsec-crypto-profiles strong-ipsec esp encryption [ aes-256-gcm ]
+set network ike crypto-profiles ipsec-crypto-profiles strong-ipsec esp authentication [ none ]
+set network ike crypto-profiles ipsec-crypto-profiles strong-ipsec dh-group group20
+set network ike crypto-profiles ipsec-crypto-profiles strong-ipsec lifetime hours 1
+set network ike crypto-profiles ipsec-crypto-profiles weak-ipsec esp encryption [ 3des ]
+set network ike crypto-profiles ipsec-crypto-profiles weak-ipsec esp authentication [ sha1 ]
+set network ike crypto-profiles ipsec-crypto-profiles weak-ipsec dh-group no-pfs
+set network ike crypto-profiles ipsec-crypto-profiles weak-ipsec lifetime hours 24
+set network ike gateway gw-hq protocol version ikev2
+set network ike gateway gw-hq protocol ikev2 ike-crypto-profile strong-ike
+set network ike gateway gw-hq protocol ikev2 dpd enable yes
+set network ike gateway gw-hq authentication certificate local-certificate name fw-cert
+set network ike gateway gw-hq peer-address ip 198.51.100.10
+set network ike gateway gw-hq local-address interface ethernet1/1
+set network ike gateway gw-hq protocol-common nat-traversal enable yes
+set network ike gateway gw-legacy protocol version ikev1
+set network ike gateway gw-legacy protocol ikev1 exchange-mode aggressive
+set network ike gateway gw-legacy protocol ikev1 ike-crypto-profile weak-ike
+set network ike gateway gw-legacy protocol ikev1 dpd enable no
+set network ike gateway gw-legacy authentication pre-shared-key key -AQ==SECRETHASH1
+set network ike gateway gw-legacy peer-address dynamic
+set network ike gateway gw-legacy local-address interface ethernet1/1
+set network ike gateway gw-default protocol version ikev1
+set network ike gateway gw-default protocol ikev1 exchange-mode auto
+set network ike gateway gw-default protocol ikev1 ike-crypto-profile default
+set network ike gateway gw-default authentication pre-shared-key key -AQ==SECRETHASH2
+set network ike gateway gw-default peer-address fqdn branch.example.net
+set network ike gateway gw-orphan protocol version ikev2
+set network ike gateway gw-orphan protocol ikev2 ike-crypto-profile missing-ike
+set network ike gateway gw-orphan authentication certificate local-certificate name fw-cert
+set network ike gateway gw-orphan peer-address ip 192.0.2.50
+set network ike gateway gw-orphan disabled yes
+set network tunnel ipsec t-hq tunnel-interface tunnel.1
+set network tunnel ipsec t-hq auto-key ike-gateway gw-hq
+set network tunnel ipsec t-hq auto-key ipsec-crypto-profile strong-ipsec
+set network tunnel ipsec t-legacy tunnel-interface tunnel.2
+set network tunnel ipsec t-legacy auto-key ike-gateway gw-legacy
+set network tunnel ipsec t-legacy auto-key ipsec-crypto-profile weak-ipsec
+set network tunnel ipsec t-legacy auto-key proxy-id p1 local 10.0.0.0/24
+set network tunnel ipsec t-legacy auto-key proxy-id p1 remote 192.168.50.0/24
+set network tunnel ipsec t-legacy auto-key proxy-id p1 protocol any
+set network tunnel ipsec t-legacy auto-key proxy-id p2 local 0.0.0.0/0
+set network tunnel ipsec t-legacy auto-key proxy-id p2 remote 192.168.51.0/24
+set network tunnel ipsec t-default tunnel-interface tunnel.3
+set network tunnel ipsec t-default auto-key ike-gateway gw-default
+set network tunnel ipsec t-default auto-key ipsec-crypto-profile default
+set network tunnel ipsec t-default disabled yes
+set global-protect global-protect-gateway gp-gw remote-user-tunnel tunnel.10
+set global-protect global-protect-gateway gp-gw local-address interface ethernet1/1
+set global-protect global-protect-gateway gp-gw client-auth ca1 authentication-profile ldap-auth
+set global-protect global-protect-gateway gp-gw remote-user-tunnel-configs staff source-user [ corp\staff ]
+set global-protect global-protect-gateway gp-gw remote-user-tunnel-configs staff os [ any ]
+set global-protect global-protect-gateway gp-gw remote-user-tunnel-configs staff ip-pool [ 10.50.0.0/24 ]
+set global-protect global-protect-gateway gp-gw remote-user-tunnel-configs staff split-tunneling access-route [ 10.0.0.0/8 ]
+set global-protect global-protect-gateway gp-gw remote-user-tunnel-configs everyone source-user [ any ]
+set global-protect global-protect-gateway gp-gw remote-user-tunnel-configs everyone ip-pool [ 10.50.0.128/25 ]
+set global-protect global-protect-portal gp-portal client-auth pa1 authentication-profile ldap-auth
+set global-protect global-protect-portal gp-portal client-config configs cfg1 gateways external list gp.example.com
+set rulebase security rules hq-in from vpn-hq
+set rulebase security rules hq-in to trust
+set rulebase security rules hq-in source any
+set rulebase security rules hq-in destination any
+set rulebase security rules hq-in application ssl
+set rulebase security rules hq-in service application-default
+set rulebase security rules hq-in action allow
+set rulebase security rules hq-out from trust
+set rulebase security rules hq-out to vpn-hq
+set rulebase security rules hq-out source 10.0.0.0/24
+set rulebase security rules hq-out destination 172.16.0.0/16
+set rulebase security rules hq-out application any
+set rulebase security rules hq-out service service-https
+set rulebase security rules hq-out action allow
+set rulebase security rules legacy-in from vpn-legacy
+set rulebase security rules legacy-in to trust
+set rulebase security rules legacy-in source 192.168.50.0/24
+set rulebase security rules legacy-in destination 10.0.0.10
+set rulebase security rules legacy-in application ssh
+set rulebase security rules legacy-in service application-default
+set rulebase security rules legacy-in action allow
+set rulebase security rules gp-access from gp-users
+set rulebase security rules gp-access to trust
+set rulebase security rules gp-access source any
+set rulebase security rules gp-access destination 10.0.0.0/8
+set rulebase security rules gp-access application any
+set rulebase security rules gp-access service any
+set rulebase security rules gp-access action allow
+set rulebase security rules any-dns from any
+set rulebase security rules any-dns to trust
+set rulebase security rules any-dns source any
+set rulebase security rules any-dns destination 10.0.0.53
+set rulebase security rules any-dns application dns
+set rulebase security rules any-dns service application-default
+set rulebase security rules any-dns action allow

@@ -13,8 +13,8 @@ function engineSource(file) {
   return m[1];
 }
 
-function loadVendor(file, id) {
-  const ctx = vm.createContext({ console });
+function loadVendor(file, id, globals) {
+  const ctx = vm.createContext(Object.assign({ console }, globals || {}));
   vm.runInContext(engineSource(file), ctx);
   const vendor = vm.runInContext('VENDOR_REGISTRY', ctx).find(v => v.id === id);
   if (!vendor) throw new Error('vendor not registered: ' + id);
@@ -40,4 +40,10 @@ async function loadPage(file, cfg) {
   return { w, d: w.document };
 }
 
-module.exports = { ROOT, loadVendor, fixture, plain, loadPage };
+// A DOMParser for engine tests that parse XML exports (PAN-OS) inside the vm.
+function domParserGlobals() {
+  const { JSDOM } = require('jsdom');
+  return { DOMParser: new JSDOM('').window.DOMParser };
+}
+
+module.exports = { ROOT, loadVendor, fixture, plain, loadPage, domParserGlobals };

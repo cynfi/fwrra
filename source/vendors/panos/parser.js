@@ -191,6 +191,7 @@ function parsePanOSSetConfig(text) {
     }
   }
 
+  config.vpn = parsePanOSVpnSet(lines, config); // vpn-parser.js
   return config;
 }
 
@@ -377,6 +378,7 @@ function parsePanOSXmlConfig(text) {
     }
   }
 
+  config.vpn = parsePanOSVpnXml(doc, config); // vpn-parser.js
   return config;
 }
 

@@ -1,0 +1,218 @@
+<?xml version="1.0"?>
+<config version="10.2.0" urldb="paloaltonetworks">
+  <devices>
+    <entry name="localhost.localdomain">
+      <network>
+        <interface>
+          <ethernet>
+            <entry name="ethernet1/1"><layer3><ip><entry name="203.0.113.2/24"/></ip></layer3></entry>
+            <entry name="ethernet1/2"><layer3><ip><entry name="10.0.0.1/24"/></ip></layer3></entry>
+          </ethernet>
+          <tunnel>
+            <units>
+              <entry name="tunnel.1"><ip><entry name="10.255.1.1/30"/></ip></entry>
+              <entry name="tunnel.2"/>
+              <entry name="tunnel.3"/>
+              <entry name="tunnel.10"/>
+            </units>
+          </tunnel>
+        </interface>
+        <virtual-router>
+          <entry name="default">
+            <routing-table><ip><static-route>
+              <entry name="default-route"><destination>0.0.0.0/0</destination><interface>ethernet1/1</interface></entry>
+              <entry name="to-hq"><destination>172.16.0.0/16</destination><interface>tunnel.1</interface></entry>
+            </static-route></ip></routing-table>
+          </entry>
+        </virtual-router>
+        <logical-router>
+          <entry name="lr1">
+            <vrf><entry name="default">
+              <routing-table><ip><static-route>
+                <entry name="to-hq2"><destination>172.17.0.0/16</destination><interface>tunnel.1</interface></entry>
+              </static-route></ip></routing-table>
+            </entry></vrf>
+          </entry>
+        </logical-router>
+        <ike>
+          <crypto-profiles>
+            <ike-crypto-profiles>
+              <entry name="strong-ike">
+                <encryption><member>aes-256-cbc</member></encryption>
+                <hash><member>sha384</member></hash>
+                <dh-group><member>group20</member></dh-group>
+                <lifetime><hours>8</hours></lifetime>
+              </entry>
+              <entry name="weak-ike">
+                <encryption><member>3des</member></encryption>
+                <hash><member>sha1</member></hash>
+                <dh-group><member>group2</member></dh-group>
+                <lifetime><hours>48</hours></lifetime>
+              </entry>
+            </ike-crypto-profiles>
+            <ipsec-crypto-profiles>
+              <entry name="strong-ipsec">
+                <esp>
+                  <encryption><member>aes-256-gcm</member></encryption>
+                  <authentication><member>none</member></authentication>
+                </esp>
+                <dh-group>group20</dh-group>
+                <lifetime><hours>1</hours></lifetime>
+              </entry>
+              <entry name="weak-ipsec">
+                <esp>
+                  <encryption><member>3des</member></encryption>
+                  <authentication><member>sha1</member></authentication>
+                </esp>
+                <dh-group>no-pfs</dh-group>
+                <lifetime><hours>24</hours></lifetime>
+              </entry>
+            </ipsec-crypto-profiles>
+          </crypto-profiles>
+          <gateway>
+            <entry name="gw-hq">
+              <authentication><certificate><local-certificate><name>fw-cert</name></local-certificate></certificate></authentication>
+              <protocol>
+                <version>ikev2</version>
+                <ikev2><ike-crypto-profile>strong-ike</ike-crypto-profile><dpd><enable>yes</enable></dpd></ikev2>
+              </protocol>
+              <local-address><interface>ethernet1/1</interface></local-address>
+              <peer-address><ip>198.51.100.10</ip></peer-address>
+              <protocol-common><nat-traversal><enable>yes</enable></nat-traversal></protocol-common>
+            </entry>
+            <entry name="gw-legacy">
+              <authentication><pre-shared-key><key>-AQ==SECRETHASH1</key></pre-shared-key></authentication>
+              <protocol>
+                <version>ikev1</version>
+                <ikev1><exchange-mode>aggressive</exchange-mode><ike-crypto-profile>weak-ike</ike-crypto-profile><dpd><enable>no</enable></dpd></ikev1>
+              </protocol>
+              <local-address><interface>ethernet1/1</interface></local-address>
+              <peer-address><dynamic/></peer-address>
+            </entry>
+            <entry name="gw-default">
+              <authentication><pre-shared-key><key>-AQ==SECRETHASH2</key></pre-shared-key></authentication>
+              <protocol>
+                <version>ikev1</version>
+                <ikev1><exchange-mode>auto</exchange-mode><ike-crypto-profile>default</ike-crypto-profile></ikev1>
+              </protocol>
+              <peer-address><fqdn>branch.example.net</fqdn></peer-address>
+            </entry>
+            <entry name="gw-orphan">
+              <authentication><certificate><local-certificate><name>fw-cert</name></local-certificate></certificate></authentication>
+              <protocol>
+                <version>ikev2</version>
+                <ikev2><ike-crypto-profile>missing-ike</ike-crypto-profile></ikev2>
+              </protocol>
+              <peer-address><ip>192.0.2.50</ip></peer-address>
+              <disabled>yes</disabled>
+            </entry>
+          </gateway>
+        </ike>
+        <tunnel>
+          <ipsec>
+            <entry name="t-hq">
+              <auto-key>
+                <ike-gateway><entry name="gw-hq"/></ike-gateway>
+                <ipsec-crypto-profile>strong-ipsec</ipsec-crypto-profile>
+              </auto-key>
+              <tunnel-interface>tunnel.1</tunnel-interface>
+            </entry>
+            <entry name="t-legacy">
+              <auto-key>
+                <ike-gateway><entry name="gw-legacy"/></ike-gateway>
+                <ipsec-crypto-profile>weak-ipsec</ipsec-crypto-profile>
+                <proxy-id>
+                  <entry name="p1"><local>10.0.0.0/24</local><remote>192.168.50.0/24</remote><protocol><any/></protocol></entry>
+                  <entry name="p2"><local>0.0.0.0/0</local><remote>192.168.51.0/24</remote></entry>
+                </proxy-id>
+              </auto-key>
+              <tunnel-interface>tunnel.2</tunnel-interface>
+            </entry>
+            <entry name="t-default">
+              <auto-key>
+                <ike-gateway><entry name="gw-default"/></ike-gateway>
+                <ipsec-crypto-profile>default</ipsec-crypto-profile>
+              </auto-key>
+              <tunnel-interface>tunnel.3</tunnel-interface>
+              <disabled>yes</disabled>
+            </entry>
+          </ipsec>
+        </tunnel>
+      </network>
+      <vsys>
+        <entry name="vsys1">
+          <zone>
+            <entry name="untrust"><network><layer3><member>ethernet1/1</member></layer3></network></entry>
+            <entry name="trust"><network><layer3><member>ethernet1/2</member></layer3></network></entry>
+            <entry name="vpn-hq"><network><layer3><member>tunnel.1</member></layer3></network></entry>
+            <entry name="vpn-legacy"><network><layer3><member>tunnel.2</member></layer3></network></entry>
+            <entry name="gp-users"><network><layer3><member>tunnel.10</member></layer3></network></entry>
+          </zone>
+          <rulebase>
+            <security>
+              <rules>
+                <entry name="hq-in">
+                  <from><member>vpn-hq</member></from><to><member>trust</member></to>
+                  <source><member>any</member></source><destination><member>any</member></destination>
+                  <application><member>ssl</member></application><service><member>application-default</member></service>
+                  <action>allow</action>
+                </entry>
+                <entry name="hq-out">
+                  <from><member>trust</member></from><to><member>vpn-hq</member></to>
+                  <source><member>10.0.0.0/24</member></source><destination><member>172.16.0.0/16</member></destination>
+                  <application><member>any</member></application><service><member>service-https</member></service>
+                  <action>allow</action>
+                </entry>
+                <entry name="legacy-in">
+                  <from><member>vpn-legacy</member></from><to><member>trust</member></to>
+                  <source><member>192.168.50.0/24</member></source><destination><member>10.0.0.10</member></destination>
+                  <application><member>ssh</member></application><service><member>application-default</member></service>
+                  <action>allow</action>
+                </entry>
+                <entry name="gp-access">
+                  <from><member>gp-users</member></from><to><member>trust</member></to>
+                  <source><member>any</member></source><destination><member>10.0.0.0/8</member></destination>
+                  <application><member>any</member></application><service><member>any</member></service>
+                  <action>allow</action>
+                </entry>
+                <entry name="any-dns">
+                  <from><member>any</member></from><to><member>trust</member></to>
+                  <source><member>any</member></source><destination><member>10.0.0.53</member></destination>
+                  <application><member>dns</member></application><service><member>application-default</member></service>
+                  <action>allow</action>
+                </entry>
+              </rules>
+            </security>
+          </rulebase>
+          <global-protect>
+            <global-protect-gateway>
+              <entry name="gp-gw">
+                <remote-user-tunnel>tunnel.10</remote-user-tunnel>
+                <local-address><interface>ethernet1/1</interface></local-address>
+                <client-auth><entry name="ca1"><authentication-profile>ldap-auth</authentication-profile></entry></client-auth>
+                <remote-user-tunnel-configs>
+                  <entry name="staff">
+                    <source-user><member>corp\staff</member></source-user>
+                    <os><member>any</member></os>
+                    <ip-pool><member>10.50.0.0/24</member></ip-pool>
+                    <split-tunneling><access-route><member>10.0.0.0/8</member></access-route></split-tunneling>
+                  </entry>
+                  <entry name="everyone">
+                    <source-user><member>any</member></source-user>
+                    <ip-pool><member>10.50.0.128/25</member></ip-pool>
+                  </entry>
+                </remote-user-tunnel-configs>
+              </entry>
+            </global-protect-gateway>
+            <global-protect-portal>
+              <entry name="gp-portal">
+                <client-auth><entry name="pa1"><authentication-profile>ldap-auth</authentication-profile></entry></client-auth>
+                <client-config><configs><entry name="cfg1"><gateways><external><list><entry name="gp.example.com"/></list></external></gateways></entry></configs></client-config>
+              </entry>
+            </global-protect-portal>
+          </global-protect>
+        </entry>
+      </vsys>
+    </entry>
+  </devices>
+</config>
