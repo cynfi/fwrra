@@ -45,6 +45,36 @@ module.exports = async () => {
     assert.ok(!d.body.innerHTML.includes('SECRETHASH'));
   }
 
+  // changing the firewall role re-scores the VPN tab's reused access rules too
+  const roleCfg = fixture('panos-vpn.set') + [
+    'set rulebase security rules gp-out from gp-users',
+    'set rulebase security rules gp-out to untrust',
+    'set rulebase security rules gp-out source 10.50.0.0/24',
+    'set rulebase security rules gp-out destination any',
+    'set rulebase security rules gp-out service service-https',
+    'set rulebase security rules gp-out action allow',
+    '',
+  ].join('\n');
+  const r = await loadPage('fwrra-panos.html', roleCfg);
+  const mainScore = () => [...r.d.querySelectorAll('#ruleTableBody tr.rule-row')].find(tr => tr.textContent.includes('gp-out')).querySelector('.risk-num').textContent;
+  const vpnScore = () => {
+    r.d.getElementById('inventoryTabBtn').click();
+    const n = r.d.querySelectorAll('[data-grp-all="open"]').length;
+    for (let i = 0; i < n; i++) r.d.querySelectorAll('[data-grp-all="open"]')[i].click(); // one per groups section
+    const tr = [...r.d.querySelectorAll('#invBody tr.rule-row')].find(x => x.textContent.includes('gp-out') && x.querySelector('.risk-num'));
+    const s = tr.querySelector('.risk-num').textContent;
+    r.d.querySelector('[data-tab="rules"]').click();
+    return s;
+  };
+  const before = mainScore();
+  assert.strictEqual(vpnScore(), before);
+  const role = r.d.getElementById('roleSelect');
+  role.value = role.value === 'internal' ? 'internet-facing' : 'internal';
+  role.dispatchEvent(new r.w.Event('change'));
+  const after = mainScore();
+  assert.notStrictEqual(after, before, 'test precondition: score depends on role');
+  assert.strictEqual(vpnScore(), after, 'VPN tab follows the role change');
+
   // CSV export of the VPN tab
   const g = await loadPage('fwrra-panos.html', fixture('panos-vpn.set'));
   let csv = '';

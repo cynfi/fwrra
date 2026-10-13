@@ -198,7 +198,9 @@ function parsePanOSVpnSet(lines, config) {
     if ((i = t.indexOf('global-protect-portal')) !== -1 && t[i + 1]) {
       const po = panVpnPortal(v, t[i + 1]);
       const r = t.slice(i + 2);
-      if (r[0] === 'client-auth' && r[2] === 'authentication-profile') panVpnPushUnique(po.authProfiles, r[3]);
+      // client-auth sits under portal-config (`portal-config client-auth <a> authentication-profile <p>`)
+      const ci = r.indexOf('client-auth');
+      if (ci !== -1 && r[ci + 2] === 'authentication-profile') panVpnPushUnique(po.authProfiles, r[ci + 3]);
       const li = r.indexOf('list');
       if (li !== -1 && r.includes('gateways')) flattenTok(r[li + 1]).forEach(gname => panVpnPushUnique(po.gateways, gname));
       continue;
@@ -337,7 +339,8 @@ function parsePanOSVpnXml(doc, config) {
   for (const e of doc.querySelectorAll('global-protect-portal > entry')) {
     const name = e.getAttribute('name'); if (!name) continue;
     const po = panVpnPortal(v, name);
-    for (const ca of pxEntries(pxChild(e, 'client-auth'))) panVpnPushUnique(po.authProfiles, pxText(pxChild(ca, 'authentication-profile')));
+    // client-auth sits under portal-config
+    for (const ca of e.querySelectorAll('portal-config > client-auth > entry')) panVpnPushUnique(po.authProfiles, pxText(pxChild(ca, 'authentication-profile')));
     for (const g of e.querySelectorAll('gateways list > entry')) panVpnPushUnique(po.gateways, g.getAttribute('name'));
   }
   return panVpnFinish(v, config, logicalRoutes);

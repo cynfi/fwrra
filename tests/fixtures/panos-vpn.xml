@@ -206,7 +206,7 @@
             </global-protect-gateway>
             <global-protect-portal>
               <entry name="gp-portal">
-                <client-auth><entry name="pa1"><authentication-profile>ldap-auth</authentication-profile></entry></client-auth>
+                <portal-config><client-auth><entry name="pa1"><authentication-profile>ldap-auth</authentication-profile></entry></client-auth></portal-config>
                 <client-config><configs><entry name="cfg1"><gateways><external><list><entry name="gp.example.com"/></list></external></gateways></entry></configs></client-config>
               </entry>
             </global-protect-portal>

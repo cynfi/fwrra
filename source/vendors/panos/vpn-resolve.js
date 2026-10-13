@@ -72,23 +72,23 @@ function pvPoolCount(s) { const r = pvPoolRange(s); return r ? r[1] - r[0] + 1 :
 function pvIkeProfile(v, name) { return v.ikeCryptoProfiles[name] || (name === 'default' ? PANOS_BUILTIN_IKE : null); }
 function pvIpsecProfile(v, name) { return v.ipsecCryptoProfiles[name] || (name === 'default' ? PANOS_BUILTIN_IPSEC : null); }
 
+// Effective IKE version: an unset `protocol version` is the platform default,
+// IKEv1-only. Exports often carry an unused ikev2 subtree (e.g. `ike-crypto-
+// profile default`) on IKEv1 gateways, so it must not be evaluated.
+function pvVersion(g) { return g.version || 'ikev1'; }
+
 // IKE crypto profile name(s) a gateway actually negotiates with.
 function pvGatewayProfileNames(g) {
   const v1 = g.ikeCryptoProfile.ikev1 || 'default';
   const v2 = g.ikeCryptoProfile.ikev2 || 'default';
-  if (g.version === 'ikev2') return [v2];
-  if (g.version === 'ikev1') return [v1];
-  if (g.version === 'ikev2-preferred') return pvUniq([v2, v1]);
-  const set = pvUniq([g.ikeCryptoProfile.ikev2, g.ikeCryptoProfile.ikev1]);
-  return set.length ? set : ['default'];
+  const ver = pvVersion(g);
+  if (ver === 'ikev2') return [v2];
+  if (ver === 'ikev2-preferred') return pvUniq([v2, v1]);
+  return [v1];
 }
-function pvUsesIkev1(g) {
-  if (g.version === 'ikev1' || g.version === 'ikev2-preferred') return true;
-  if (g.version === 'ikev2') return false;
-  return !!g.ikeCryptoProfile.ikev1 || !g.ikeCryptoProfile.ikev2;
-}
+function pvUsesIkev1(g) { return pvVersion(g) !== 'ikev2'; }
 function pvVersionText(g) {
-  return { ikev1: 'IKEv1', ikev2: 'IKEv2', 'ikev2-preferred': 'IKEv2-preferred' }[g.version] || 'IKE version not set';
+  return { ikev1: 'IKEv1', ikev2: 'IKEv2', 'ikev2-preferred': 'IKEv2-preferred' }[pvVersion(g)] || pvVersion(g);
 }
 function pvExchangeModeText(g) {
   if (!pvUsesIkev1(g)) return 'n/a (IKEv2)';
@@ -136,8 +136,8 @@ function pvGatewayIssues(v, g) {
     if (mode === 'aggressive') out.push({ level: 'warn', text: `IKE gateway ${n}: IKEv1 aggressive mode (identity sent in clear; PSK hash can be cracked offline)` });
     else if (mode === 'auto') out.push({ level: 'info', text: `IKE gateway ${n}: exchange-mode auto (may accept aggressive mode as responder)` });
   }
-  if (g.version === 'ikev1') out.push({ level: 'info', text: `IKE gateway ${n}: IKEv1 in use` });
-  else if (g.version === 'ikev2-preferred') out.push({ level: 'info', text: `IKE gateway ${n}: IKEv1 fallback allowed (ikev2-preferred)` });
+  if (pvVersion(g) === 'ikev1') out.push({ level: 'info', text: `IKE gateway ${n}: IKEv1 in use` });
+  else if (pvVersion(g) === 'ikev2-preferred') out.push({ level: 'info', text: `IKE gateway ${n}: IKEv1 fallback allowed (ikev2-preferred)` });
   if (g.authType === 'pre-shared-key') out.push({ level: 'info', text: `IKE gateway ${n}: pre-shared-key authentication` });
   if (g.peer.kind === 'dynamic') {
     out.push({ level: 'info', text: `IKE gateway ${n}: dynamic peer address` });
@@ -239,7 +239,7 @@ function pvTunnelGroup(v, t, rows, idRef) {
     pvSetting('Peer', g ? (g.peer.kind === 'fqdn' ? `${g.peer.value} (fqdn)` : pvPeerText(g)) : '—'),
     pvSetting('Local address', g ? (g.local.interface || g.local.ip || '—') + (g.local.interface && g.local.ip ? ` (${g.local.ip})` : '') : '—'),
     pvSetting('Authentication', g ? (g.authType || '—') : '—'),
-    pvSetting('IKE version', g ? (g.version || 'not set (platform default)') : '—'),
+    pvSetting('IKE version', g ? (g.version || 'ikev1 (default)') : '—'),
     pvSetting('Exchange mode', g ? pvCell(pvExchangeModeText(g), (g.exchangeMode === 'aggressive' && pvUsesIkev1(g)) ? 'warn' : null) : '—'),
     pvSetting('NAT traversal', g ? (g.natTraversal ? 'enabled' : 'disabled') : '—'),
     pvSetting('Passive mode', g ? (g.passiveMode ? 'yes' : 'no') : '—'),
@@ -383,7 +383,7 @@ function buildPanVpnInventory(config, options) {
         { key: 'usedBy', label: 'Used by tunnels' }, { key: 'status', label: 'Status' },
       ],
       rows: gateways.map(g => ({ cells: {
-        name: g.name, version: g.version || 'not set', mode: pvCell(pvExchangeModeText(g), g.exchangeMode === 'aggressive' && pvUsesIkev1(g) ? 'warn' : null),
+        name: g.name, version: g.version || 'ikev1 (default)', mode: pvCell(pvExchangeModeText(g), g.exchangeMode === 'aggressive' && pvUsesIkev1(g) ? 'warn' : null),
         peer: pvPeerText(g), auth: g.authType || '—', profile: pvGatewayProfileNames(g).join(', '),
         usedBy: usedBy(g.name).join(', ') || '—', status: g.disabled ? 'disabled' : 'enabled',
       } })),

@@ -295,6 +295,10 @@
       populateScopeOptions();
       renderSummary();
       renderTable();
+      // Inventories may reuse role-dependent scored rows (PAN-OS tunnel access
+      // rules), so rebuild them too; expand/collapse state is kept.
+      INVENTORY = CURRENT_VENDOR.buildInventory ? CURRENT_VENDOR.buildInventory(CONFIG, { firewallRole: CURRENT_ROLE }) : null;
+      if (INVENTORY) renderInventory();
     });
   }
   if (riskToggle) {

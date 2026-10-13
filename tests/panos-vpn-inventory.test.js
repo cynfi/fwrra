@@ -158,6 +158,26 @@ module.exports = async () => {
   // no VPN objects -> no tab
   assert.strictEqual(pan.buildInventory(pan.parse('set zone trust network layer3 [ ethernet1/2 ]\nset rulebase security rules r1 from trust\nset rulebase security rules r1 action allow\n'), {}), null);
 
+  // no protocol version: the platform default (IKEv1) applies; an unused ikev2 subtree is ignored
+  const nov = fixture('panos-vpn.set') + [
+    'set network ike gateway gw-nov protocol ikev1 ike-crypto-profile strong-ike',
+    'set network ike gateway gw-nov protocol ikev1 exchange-mode main',
+    'set network ike gateway gw-nov protocol ikev2 ike-crypto-profile default',
+    'set network ike gateway gw-nov authentication certificate local-certificate name fw-cert',
+    'set network ike gateway gw-nov peer-address ip 192.0.2.77',
+    'set network tunnel ipsec t-nov tunnel-interface tunnel.1',
+    'set network tunnel ipsec t-nov auto-key ike-gateway gw-nov',
+    'set network tunnel ipsec t-nov auto-key ipsec-crypto-profile strong-ipsec',
+    '',
+  ].join('\n');
+  const ninv = plain(pan.buildInventory(pan.parse(nov), {}));
+  const nt = ninv.sections[0].groups.find(g => g.title === 't-nov');
+  const nf = findingsOf(nt);
+  assert.ok(!nf.some(x => /built-in default IKE|IKE profile default/.test(x)), 'unused ikev2 default profile must not be evaluated: ' + nf.join(' ; '));
+  assert.ok(hasF(nf, 'info', /IKE gateway gw-nov: IKEv1 in use/));
+  assert.ok(nt.summary.map(ct).includes('IKEv1'));
+  assert.strictEqual(ct(nt.sections[0].rows.find(r => ct(r.cells.name) === 'IKE version').cells.value), 'ikev1 (default)');
+
   // a tunnel zone with no explicit rules, and an undefined gateway / interface
   const extra = fixture('panos-vpn.set') + [
     'set zone vpn-quiet network layer3 [ tunnel.20 ]',

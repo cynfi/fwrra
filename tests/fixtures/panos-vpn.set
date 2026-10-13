@@ -76,7 +76,7 @@ set global-protect global-protect-gateway gp-gw remote-user-tunnel-configs staff
 set global-protect global-protect-gateway gp-gw remote-user-tunnel-configs staff split-tunneling access-route [ 10.0.0.0/8 ]
 set global-protect global-protect-gateway gp-gw remote-user-tunnel-configs everyone source-user [ any ]
 set global-protect global-protect-gateway gp-gw remote-user-tunnel-configs everyone ip-pool [ 10.50.0.128/25 ]
-set global-protect global-protect-portal gp-portal client-auth pa1 authentication-profile ldap-auth
+set global-protect global-protect-portal gp-portal portal-config client-auth pa1 authentication-profile ldap-auth
 set global-protect global-protect-portal gp-portal client-config configs cfg1 gateways external list gp.example.com
 set rulebase security rules hq-in from vpn-hq
 set rulebase security rules hq-in to trust
