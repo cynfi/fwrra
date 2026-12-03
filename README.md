@@ -84,15 +84,20 @@ rest of the config to give you an accurate picture:
 - **Interfaces**: `nameif` and `security-level` on every `interface`
   block, used to order rules and to detect the ASA's implicit
   higher→lower permit behavior.
-- **Access-groups**: `access-group <acl> in|out interface <name>` is what
-  tells the tool an ACL is actually enforced. An ACL defined but never
+- **Access-groups**: `access-group <acl> in|out interface <name>` (and
+  `access-group <acl> global`, applied inbound on every interface) is what
+  tells the tool an ACL is actually enforced. `control-plane` ACLs
+  (to-the-box traffic) are shown and tagged, but don't count as filtering
+  through traffic. An ACL defined but never
   bound to an interface has no effect on traffic, so rules belonging to
   it are excluded from the results entirely — only rules from ACLs that
   are actually applied are scored and shown.
 - **Objects and object-groups**: referenced by name in ACL entries, and
   resolved recursively so nested groups expand fully in the UI.
 - **Logging**: the `log`, `log <level>`, and `log disable` keywords on
-  each ACE, used to populate the Logging column.
+  each ACE, used to populate the Logging column. A deny with no `log`
+  keyword is still logged by the ASA (syslog 106023), so only `log disable`
+  marks a deny as silent.
 - **NAT is ignored.** `nat`, `global`, and `static` lines are not parsed
   and have no effect on scoring.
 

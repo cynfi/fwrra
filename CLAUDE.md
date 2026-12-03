@@ -65,8 +65,13 @@ source/
   vendors/
     asa/
       parser.js                 # parseASAConfig(text) -> {objects, groups,
-                                 # interfaces, acls, accessGroups} — ASA
-                                 # config-line grammar only
+                                 # interfaces, acls, accessGroups, names,
+                                 # flags} — ASA config-line grammar only
+                                 # (names, interfaces incl. management-only/
+                                 # shutdown/ip, same-security-traffic, objects,
+                                 # object-groups, ACEs incl. identity/TrustSec/
+                                 # interface/IPv6 forms, access-group incl.
+                                 # global and control-plane)
       resolve.js                 # ASA-specific: resolves objects/groups
                                   # recursively, scoreEntry() (calls into
                                   # shared/risk.js for the actual math),
@@ -416,8 +421,60 @@ with them unless a vendor's model genuinely doesn't fit:
   explicitly disabled, is flagged; `deny`/block rules without logging are
   flagged at higher severity than `permit`/allow rules without logging,
   since silent denies hide attack/recon traffic. This severity asymmetry
-  should carry over to every vendor's `classifyLogging()`.
+  should carry over to every vendor's `classifyLogging()`. **ASA nuance**
+  (Cisco: no log option = `log default` = "logging to message 106023 for
+  denied packets"): an ASA deny with no `log` keyword is NOT silent and is
+  not flagged (label `Default (106023)`); only `log disable` silences a deny
+  (flagged high). An ASA permit without `log` still has no per-hit message
+  (flagged medium).
 
+- **ASA grammar and implicit-permit semantics** (bug scrub against Cisco's
+  ASA 9.16-9.18 guides, `tests/asa-scrub.test.js`):
+  - `show running-config` re-opens `object network X` to print its auto NAT;
+    a repeated block **merges** into the object (it used to wipe it).
+  - `access-group ACL global` is applied inbound on every interface: rows use
+    interface `global`, `fromZones: ['any']`, and are scored as `ingress`
+    (`internal` when the role is internal). Once a global ACL exists **no**
+    implicit permits are synthesized (Cisco order of operations: interface
+    rule -> global rule -> implicit deny; confirm on a device if in doubt).
+  - `... interface X control-plane` ACLs filter to-the-box traffic: rows are
+    tagged `CONTROL-PLANE` and they do not suppress X's implicit permit.
+  - Implicit permits skip `management-only` and `shutdown` interfaces, and
+    include equal security levels when `same-security-traffic permit
+    inter-interface` is set. A `nameif` with no `security-level` defaults to
+    0 (100 if named `inside`).
+  - ACE grammar: legacy `name` aliases (`host ALIAS`, `ALIAS mask`), the
+    `interface <nameif>` address (resolves to the interface IP),
+    identity-firewall (`user`, `user-group`, `object-group-user`) and TrustSec
+    (`security-group name|tag`, `object-group-security`) arguments (tagged
+    `USER` / `SGT`, addresses unaffected), IPv6 prefixes (ACEs, `subnet`,
+    `network-object`), a service object-group as the SOURCE port, an
+    icmp-type object-group as the ICMP argument (scores as ICMP), optional
+    `line N`, `time-range` (tagged `TIME-RANGE`, still scored as active).
+  - Rule numbers count remarks, matching `show access-list` line numbers.
+  - Services: a port range scores as the worst flagged port inside it (as on
+    PAN-OS); a range covering every port is "any port"; protocol literals and
+    numbers are normalized (`ipsec`=esp, `pptp`=gre, 47=gre, ...); ICMPv6
+    scores like ICMP; `kerberos` is 750 (Cisco's table). The any-port
+    exposure bump uses `servicesAreUnrestricted()` (IP or tcp/udp without a
+    port) - ICMP/GRE/ESP have no ports and get no bump.
+  - Extended split-tunnel ACLs list their SOURCE networks (`permit ip <net>
+    <mask> any4`).
+- **Shared breadth model additions** (`shared/risk.js`, all vendors):
+  ranges count their real size (was a 2-address placeholder); a group's
+  breadth is the sum of its UNIQUE leaf members (a "diamond" doesn't double
+  count; ASA cycle detection is path-based so diamonds resolve fully);
+  IPv6 subnets (`ipv6: true`, `prefixLen` = IPv6 prefix) map onto the IPv4
+  scale via `ipv6EquivalentPrefix()` - /121-/128 by address count, /64-/120 =
+  one LAN (/24-equivalent), shorter prefixes widen one IPv4 bit per two IPv6
+  bits (/48 ~ /16, /32 ~ /8, <=/16 = any). A literal endpoint flagged
+  `assumeAny` (a reference the vendor couldn't resolve) counts as `any`
+  (vendor opt-in; ASA uses it for undefined objects/groups and unparsed
+  tokens). The IPv6 mapping is a design choice - revisit with the user
+  before changing it.
+- **Optional row tags (contract).** A rule row may carry `tags: [{label,
+  title}]`; `ui.js` renders each as a small tag next to the action (like
+  INACTIVE), escaped, with `title` as the tooltip.
 - **Scope filters (left-most).** `#filterZone` + `#filterDir` (Any/From/To) +
   `#filterAcl` limit table, summary strip, CSV and all other filters (AND).
   Vendor contract: each rule row exposes `fromZones` / `toZones` (source-side and

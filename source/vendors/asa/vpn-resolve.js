@@ -69,8 +69,8 @@ function vpnAclNetworks(config, name) {
   if (config.standardAcls[name]) {
     return config.standardAcls[name].map(e => ({ action: e.action, resolved: resolveEndpoint(config, e.src) }));
   }
-  if (config.acls[name]) { // extended ACL used as a split-tunnel list: show destinations
-    return config.acls[name].filter(e => !e.remark).map(e => ({ action: e.action, resolved: resolveEndpoint(config, e.dst) }));
+  if (config.acls[name]) { // extended ACL as a split-tunnel list: the tunneled network is the SOURCE (`permit ip <net> <mask> any4`)
+    return config.acls[name].filter(e => !e.remark).map(e => ({ action: e.action, resolved: resolveEndpoint(config, e.src) }));
   }
   return null;
 }
@@ -310,8 +310,8 @@ function vpnFilterGroups(config, infos) {
     const ruleRows = [];
     let seq = 0;
     for (const entry of acl) {
+      seq += 1; // remarks are numbered too, like `show access-list`
       if (entry.remark) continue;
-      seq += 1;
       const scored = scoreEntry(config, entry, 'internal');
       if (!scored.srcResolved) { // scoreEntry's deny shortcut omits these
         scored.srcResolved = resolveEndpoint(config, entry.src);
@@ -321,7 +321,7 @@ function vpnFilterGroups(config, infos) {
       ruleRows.push({
         id: nextId++, type: 'rule', aclName, ruleNumber: seq, entry, scored,
         interface: 'vpn-filter', direction: 'vpn-filter', implicit: false,
-        inactive: !!entry.inactive, usedBy,
+        inactive: !!entry.inactive, usedBy, tags: asaEntryTags(entry, null),
       });
     }
     const policies = [];

@@ -467,7 +467,7 @@
         </div>
         <div class="risk-band-pill" style="background:${band.color}22; color:${band.color}; border:1px solid ${band.color}55;">${band.label}</div>
       </td>
-      <td><span class="${s.action === 'permit' ? 'action-permit' : 'action-deny'}">${s.action}</span>${row.inactive ? '<span class="inactive-tag">INACTIVE</span>' : ''}${riskOn ? policyPill(row) : ''}</td>
+      <td><span class="${s.action === 'permit' ? 'action-permit' : 'action-deny'}">${s.action}</span>${row.inactive ? '<span class="inactive-tag">INACTIVE</span>' : ''}${(row.tags || []).map(tg => `<span class="inactive-tag" title="${escapeHtml(tg.title || '')}">${escapeHtml(tg.label)}</span>`).join('')}${riskOn ? policyPill(row) : ''}</td>
       <td class="mono">${(s.services[0] && s.services[0].protocol ? s.services[0].protocol : 'ip').toUpperCase()}</td>
       <td class="mono">${escapeHtml(endpointText(s.srcResolved))}</td>
       <td class="mono">${escapeHtml(endpointText(s.dstResolved))}</td>

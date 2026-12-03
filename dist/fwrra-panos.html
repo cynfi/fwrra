@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Firewall Rule Risk Analyzer (PAN-OS) v1.0.12</title>
+<title>Firewall Rule Risk Analyzer (PAN-OS) v1.0.13</title>
 <style>
   @font-face { font-family: 'sys-mono'; src: local('JetBrains Mono'), local('SF Mono'), local('Consolas'); }
   :root {
@@ -322,7 +322,7 @@
 <div class="app">
   <div class="header">
     <div>
-      <h1><span class="dot"></span>Firewall Rule Risk Analyzer (PAN-OS) <span class="ver">v1.0.12</span></h1>
+      <h1><span class="dot"></span>Firewall Rule Risk Analyzer (PAN-OS) <span class="ver">v1.0.13</span></h1>
       <div class="sub">rule exposure &amp; policy scoring &middot; runs entirely in your browser, nothing uploaded</div>
     </div>
     <div class="header-actions" id="headerActions" style="display:none;">
@@ -671,28 +671,107 @@ function estimateAddressCount(resolvedEndpoint) {
   return raw;
 }
 
+// IPv6 on the IPv4-calibrated breadth scale. The model counts addresses on a
+// 2^32 ("any") scale, so an IPv6 prefix is mapped to an IPv4-equivalent prefix:
+// /121-/128 by address count (p - 96: a /120 holds 256 addresses, like a /24);
+// /64-/120 is one LAN (/24-equivalent); shorter prefixes widen one IPv4 bit per
+// two IPv6 bits (/48 site ~ /16, /32 ~ /8, /16 and shorter = any). Monotonic:
+// a shorter IPv6 prefix never scores narrower than a longer one.
+function ipv6EquivalentPrefix(prefixLen) {
+  if (prefixLen === null || prefixLen === undefined || !isFinite(prefixLen)) return null;
+  if (prefixLen >= 121) return Math.min(32, prefixLen - 96);
+  if (prefixLen >= 64) return 24;
+  return Math.max(0, Math.round(prefixLen / 2 - 8));
+}
+
+// The prefix length on the IPv4 scale (IPv6 subnets mapped as above).
+function endpointPrefixLen(resolvedEndpoint) {
+  if (resolvedEndpoint.ipv6) return ipv6EquivalentPrefix(resolvedEndpoint.prefixLen);
+  return resolvedEndpoint.prefixLen;
+}
+
+function ipv4ToNumber(addr) {
+  const p = String(addr || '').split('.');
+  if (p.length !== 4) return null;
+  let v = 0;
+  for (const part of p) {
+    if (!/^\d{1,3}$/.test(part) || Number(part) > 255) return null;
+    v = v * 256 + Number(part);
+  }
+  return v;
+}
+
+function ipv6ToBigInt(addr) {
+  const s = String(addr || '').toLowerCase();
+  if (!s.includes(':') || typeof BigInt !== 'function') return null;
+  const halves = s.split('::');
+  if (halves.length > 2) return null;
+  const head = halves[0] ? halves[0].split(':') : [];
+  const tail = halves.length === 2 ? (halves[1] ? halves[1].split(':') : []) : null;
+  let parts = head;
+  if (tail) {
+    const fill = 8 - head.length - tail.length;
+    if (fill < 0) return null;
+    parts = head.concat(new Array(fill).fill('0'), tail);
+  }
+  if (parts.length !== 8) return null;
+  let v = BigInt(0);
+  for (const part of parts) {
+    if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+    v = v * BigInt(65536) + BigInt(parseInt(part, 16));
+  }
+  return v;
+}
+
+// Real size of an address range (IPv4 exactly; IPv6 via the prefix mapping).
+function rangeAddressCount(resolvedEndpoint) {
+  const a4 = ipv4ToNumber(resolvedEndpoint.start), b4 = ipv4ToNumber(resolvedEndpoint.end);
+  if (a4 !== null && b4 !== null) return Math.abs(b4 - a4) + 1;
+  const a6 = ipv6ToBigInt(resolvedEndpoint.start), b6 = ipv6ToBigInt(resolvedEndpoint.end);
+  if (a6 !== null && b6 !== null) {
+    const diff = (b6 > a6 ? b6 - a6 : a6 - b6) + BigInt(1);
+    const bits = diff.toString(2).length - 1; // floor(log2(size))
+    const p4 = ipv6EquivalentPrefix(128 - bits);
+    return Math.pow(2, 32 - p4);
+  }
+  return 256; // unparseable bounds: assume a /24-sized range (err high)
+}
+
 function estimateAddressCountRaw(resolvedEndpoint) {
   switch (resolvedEndpoint.kind) {
     case 'any':
       return TOTAL_IPV4;
     case 'host':
     case 'fqdn':
-    case 'literal':
       return 1;
+    case 'literal':
+      // `assumeAny`: a reference the vendor could not resolve - err high.
+      return resolvedEndpoint.assumeAny ? TOTAL_IPV4 : 1;
     case 'subnet': {
-      const pfx = resolvedEndpoint.prefixLen;
+      const pfx = endpointPrefixLen(resolvedEndpoint);
       if (pfx === null || pfx === undefined) return 256; // unknown mask; assume a /24-ish default
       return Math.pow(2, 32 - pfx);
     }
     case 'range':
-      return 2; // best-effort placeholder; ASA range endpoints aren't common in practice
+      return rangeAddressCount(resolvedEndpoint);
     case 'group': {
+      // Sum of the group's UNIQUE leaf members (recursively): the same object
+      // reached through two nested groups is counted once.
+      const seen = new Set();
       let total = 0;
-      for (const mem of resolvedEndpoint.members) {
-        if (mem.kind === 'any') return TOTAL_IPV4;
-        total += estimateAddressCount(mem);
-      }
-      return total || 1;
+      const walk = (grp, depth) => {
+        for (const mem of grp.members || []) {
+          if (total >= TOTAL_IPV4) return;
+          if (mem.kind === 'group' && !mem.negated && depth < 32) { walk(mem, depth + 1); continue; }
+          if (mem.kind === 'any' && !mem.negated) { total = TOTAL_IPV4; return; }
+          const key = [mem.kind, mem.address, mem.mask, mem.prefixLen, mem.start, mem.end, mem.name, !!mem.ipv6, !!mem.negated].join('|');
+          if (seen.has(key)) continue;
+          seen.add(key);
+          total += estimateAddressCount(mem);
+        }
+      };
+      walk(resolvedEndpoint, 0);
+      return Math.min(TOTAL_IPV4, total) || 1;
     }
     default:
       return 1;
@@ -715,8 +794,12 @@ function classifyEndpointScope(resolvedEndpoint) {
   let scope;
   if (resolvedEndpoint.kind === 'any') scope = { kind: 'any', prefixLen: 0, breadth };
   else if (resolvedEndpoint.kind === 'host') scope = { kind: 'host', prefixLen: 32, breadth };
-  else if (resolvedEndpoint.kind === 'subnet') scope = { kind: 'subnet', prefixLen: resolvedEndpoint.prefixLen, breadth };
+  else if (resolvedEndpoint.kind === 'subnet') {
+    scope = { kind: 'subnet', prefixLen: endpointPrefixLen(resolvedEndpoint), breadth };
+    if (resolvedEndpoint.ipv6) { scope.ipv6 = true; scope.displayPrefix = resolvedEndpoint.prefixLen; }
+  }
   else if (resolvedEndpoint.kind === 'range') scope = { kind: 'range', prefixLen: null, breadth };
+  else if (resolvedEndpoint.kind === 'literal' && resolvedEndpoint.assumeAny) scope = { kind: 'unresolved', prefixLen: 0, breadth };
   else if (resolvedEndpoint.kind === 'fqdn' || resolvedEndpoint.kind === 'literal') scope = { kind: 'host', prefixLen: 32, breadth };
   else if (resolvedEndpoint.kind === 'group') {
     // worst case = broadest member (lowest prefixLen / any present), used only for the display label
@@ -747,7 +830,8 @@ function scopeLabel(scope) {
   let base;
   if (scope.kind === 'any') base = 'any';
   else if (scope.kind === 'host') base = 'host';
-  else if (scope.kind === 'subnet') base = `subnet/${scope.prefixLen ?? '?'}`;
+  else if (scope.kind === 'subnet') base = scope.ipv6 ? `subnet6/${scope.displayPrefix}` : `subnet/${scope.prefixLen ?? '?'}`;
+  else if (scope.kind === 'unresolved') base = 'unresolved';
   else if (scope.kind === 'group-multi-host') base = 'group';
   else if (scope.kind === 'range') base = 'range';
   else base = scope.kind;
@@ -3211,7 +3295,7 @@ function buildPanVpnInventory(config, options) {
         </div>
         <div class="risk-band-pill" style="background:${band.color}22; color:${band.color}; border:1px solid ${band.color}55;">${band.label}</div>
       </td>
-      <td><span class="${s.action === 'permit' ? 'action-permit' : 'action-deny'}">${s.action}</span>${row.inactive ? '<span class="inactive-tag">INACTIVE</span>' : ''}${riskOn ? policyPill(row) : ''}</td>
+      <td><span class="${s.action === 'permit' ? 'action-permit' : 'action-deny'}">${s.action}</span>${row.inactive ? '<span class="inactive-tag">INACTIVE</span>' : ''}${(row.tags || []).map(tg => `<span class="inactive-tag" title="${escapeHtml(tg.title || '')}">${escapeHtml(tg.label)}</span>`).join('')}${riskOn ? policyPill(row) : ''}</td>
       <td class="mono">${(s.services[0] && s.services[0].protocol ? s.services[0].protocol : 'ip').toUpperCase()}</td>
       <td class="mono">${escapeHtml(endpointText(s.srcResolved))}</td>
       <td class="mono">${escapeHtml(endpointText(s.dstResolved))}</td>

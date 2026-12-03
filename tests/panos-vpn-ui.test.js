@@ -7,7 +7,7 @@ const visible = (w, sel) => [...w.document.querySelectorAll(sel)]
 module.exports = async () => {
   for (const name of ['panos-vpn.set', 'panos-vpn.xml']) {
     const { w, d } = await loadPage('fwrra-panos.html', fixture(name));
-    assert.ok(d.title.endsWith(' v1.0.12'), 'version in title: ' + d.title);
+    assert.ok(d.title.endsWith(' v1.0.13'), 'version in title: ' + d.title);
     assert.notStrictEqual(d.getElementById('tabBar').style.display, 'none', name + ': VPN tab shown');
     assert.strictEqual(d.getElementById('inventoryTabBtn').textContent, 'VPN tunnels');
     d.getElementById('inventoryTabBtn').click();

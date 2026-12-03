@@ -2,70 +2,127 @@
 // Resolver: turns parsed config into fully-resolved, scored rules
 // ============================================================
 
-function resolveNetworkRef(config, kind, name, seen) {
-  seen = seen || new Set();
-  if (seen.has(name)) return { kind: 'host', address: name, cyclic: true };
-  seen.add(name);
+// Legacy `name` alias -> { address: ip, name: alias } (or the token unchanged).
+function asaAlias(config, token) {
+  const names = config.names || {};
+  if (token != null && Object.prototype.hasOwnProperty.call(names, token)) return { address: names[token], name: token };
+  return { address: token };
+}
+
+// An object/group the config never defines (or an object with no address
+// definition we understand). Scored as `any` (assumeAny) so an audit errs high
+// instead of treating the reference as a single address.
+function asaUnresolved(name) {
+  return { kind: 'literal', address: name, name, unresolved: true, assumeAny: true };
+}
+
+function asaInlineMember(config, mem) {
+  if (mem.kind === 'host') {
+    const a = asaAlias(config, mem.address);
+    return a.name ? { kind: 'host', address: a.address, name: a.name } : { kind: 'host', address: mem.address };
+  }
+  if (mem.kind === 'subnet' && mem.ipv6) return { kind: 'subnet', address: mem.address, prefixLen: mem.prefixLen, ipv6: true };
+  if (mem.kind === 'subnet') {
+    const a = asaAlias(config, mem.address);
+    const r = { kind: 'subnet', address: a.address, mask: mem.mask, prefixLen: maskToPrefixLen(mem.mask) };
+    if (a.name) r.name = a.name;
+    return r;
+  }
+  return { kind: 'literal', address: '?' };
+}
+
+// `path` holds the names on the current resolution path only, so a real cycle
+// (A -> B -> A) is cut, while the same object reached through two different
+// sub-groups (a "diamond") still resolves to its real definition.
+function resolveNetworkRef(config, kind, name, path) {
+  path = path || new Set();
+  if (path.has(name)) return { kind: 'literal', address: name, name, cyclic: true };
+  const next = new Set(path);
+  next.add(name);
 
   if (kind === 'object') {
     const obj = config.objects[name];
-    if (!obj) return { kind: 'literal', address: name, unresolved: true };
+    if (!obj || obj.type !== 'network' || !obj.kind) return asaUnresolved(name);
+    if (obj.kind === 'subnet' && obj.ipv6) return { kind: 'subnet', address: obj.address, prefixLen: obj.prefixLen, ipv6: true, name };
     if (obj.kind === 'subnet') return { kind: 'subnet', address: obj.address, mask: obj.mask, prefixLen: maskToPrefixLen(obj.mask), name };
     if (obj.kind === 'host') return { kind: 'host', address: obj.address, name };
     if (obj.kind === 'range') return { kind: 'range', start: obj.start, end: obj.end, name };
     if (obj.kind === 'fqdn') return { kind: 'fqdn', address: obj.address, name };
-    return { kind: 'literal', address: name };
+    return asaUnresolved(name);
   }
   if (kind === 'group') {
     const grp = config.groups[name];
-    if (!grp) return { kind: 'literal', address: name, unresolved: true };
+    if (!grp || grp.type !== 'network') return asaUnresolved(name);
     const members = grp.members.map(mem => {
-      if (mem.ref === 'object') return resolveNetworkRef(config, 'object', mem.name, seen);
-      if (mem.ref === 'group') return resolveNetworkRef(config, 'group', mem.name, seen);
-      if (mem.ref === 'inline') {
-        if (mem.kind === 'host') return { kind: 'host', address: mem.address };
-        if (mem.kind === 'subnet') return { kind: 'subnet', address: mem.address, mask: mem.mask, prefixLen: maskToPrefixLen(mem.mask) };
-      }
+      if (mem.ref === 'object') return resolveNetworkRef(config, 'object', mem.name, next);
+      if (mem.ref === 'group') return resolveNetworkRef(config, 'group', mem.name, next);
+      if (mem.ref === 'inline') return asaInlineMember(config, mem);
       return { kind: 'literal', address: '?' };
     });
     return { kind: 'group', name, members };
   }
-  return { kind: 'literal', address: name };
+  return asaUnresolved(name);
 }
 
 function resolveEndpoint(config, endpoint) {
   if (!endpoint) return { kind: 'unknown' };
   if (endpoint.kind === 'any') return { kind: 'any' };
-  if (endpoint.kind === 'host') return { kind: 'host', address: endpoint.address };
-  if (endpoint.kind === 'subnet') return { kind: 'subnet', address: endpoint.address, mask: endpoint.mask, prefixLen: maskToPrefixLen(endpoint.mask) };
+  if (endpoint.kind === 'host') {
+    const a = asaAlias(config, endpoint.address);
+    return a.name ? { kind: 'host', address: a.address, name: a.name } : { kind: 'host', address: endpoint.address };
+  }
+  if (endpoint.kind === 'interface') {
+    // `interface <nameif>`: the ASA interface's own address (to-the-box)
+    const iface = (config.interfaces || {})[endpoint.name];
+    return { kind: 'host', address: (iface && iface.ip) || `interface ${endpoint.name}`, name: `interface ${endpoint.name}` };
+  }
+  if (endpoint.kind === 'subnet' && endpoint.ipv6) return { kind: 'subnet', address: endpoint.address, prefixLen: endpoint.prefixLen, ipv6: true };
+  if (endpoint.kind === 'subnet') {
+    const a = asaAlias(config, endpoint.address);
+    const r = { kind: 'subnet', address: a.address, mask: endpoint.mask, prefixLen: maskToPrefixLen(endpoint.mask) };
+    if (a.name) r.name = a.name;
+    return r;
+  }
   if (endpoint.kind === 'object') return resolveNetworkRef(config, 'object', endpoint.name);
   if (endpoint.kind === 'group') return resolveNetworkRef(config, 'group', endpoint.name);
-  if (endpoint.kind === 'literal') return { kind: 'literal', address: endpoint.address };
+  if (endpoint.kind === 'literal') return { kind: 'literal', address: endpoint.address, unresolved: true, assumeAny: true };
   return { kind: 'unknown' };
 }
 
 // ASA prints well-known ports by name in `show running-config` (`eq ssh`,
 // `eq www`, `range ftp-data ftp`). The shared risk table is keyed by number,
-// so names are translated here (ASA literal port names, per protocol).
+// so names are translated here (Cisco's ASA literal port table, per protocol).
 const ASA_PORT_NAMES = {
   tcp: {
     aol: 5190, bgp: 179, chargen: 19, cifs: 3020, 'citrix-ica': 1494, cmd: 514, ctiqbe: 2748,
     daytime: 13, discard: 9, domain: 53, echo: 7, exec: 512, finger: 79, ftp: 21, 'ftp-data': 20,
     gopher: 70, h323: 1720, hostname: 101, http: 80, https: 443, ident: 113, imap4: 143, irc: 194,
-    kerberos: 88, klogin: 543, kshell: 544, ldap: 389, ldaps: 636, login: 513, lotusnotes: 1352,
+    kerberos: 750, klogin: 543, kshell: 544, ldap: 389, ldaps: 636, login: 513, lotusnotes: 1352,
     lpd: 515, 'netbios-ssn': 139, nfs: 2049, nntp: 119, 'pcanywhere-data': 5631, 'pim-auto-rp': 496,
     pop2: 109, pop3: 110, pptp: 1723, rsh: 514, rtsp: 554, sip: 5060, smtp: 25, sqlnet: 1521,
     ssh: 22, sunrpc: 111, tacacs: 49, talk: 517, telnet: 23, uucp: 540, whois: 43, www: 80,
   },
   udp: {
     biff: 512, bootpc: 68, bootps: 67, cifs: 3020, discard: 9, dnsix: 195, domain: 53, echo: 7,
-    http: 80, isakmp: 500, kerberos: 88, 'mobile-ip': 434, nameserver: 42, 'netbios-dgm': 138,
+    http: 80, isakmp: 500, kerberos: 750, 'mobile-ip': 434, nameserver: 42, 'netbios-dgm': 138,
     'netbios-ns': 137, nfs: 2049, ntp: 123, 'pcanywhere-status': 5632, 'pim-auto-rp': 496,
     radius: 1645, 'radius-acct': 1646, rip: 520, 'secureid-udp': 5510, sip: 5060, snmp: 161,
     snmptrap: 162, sunrpc: 111, syslog: 514, tacacs: 49, talk: 517, tftp: 69, time: 37,
     vxlan: 4789, who: 513, www: 80, xdmcp: 177,
   },
 };
+
+// Protocol literals and numbers -> one canonical name (Cisco's protocol literal
+// table: `ipsec` = esp, `pptp` = gre; numbers to their names).
+const ASA_PROTOCOL_ALIASES = {
+  ipsec: 'esp', pptp: 'gre',
+  0: 'ip', 1: 'icmp', 2: 'igmp', 4: 'ipinip', 6: 'tcp', 9: 'igrp', 17: 'udp', 47: 'gre', 50: 'esp',
+  51: 'ah', 58: 'icmp6', 88: 'eigrp', 89: 'ospf', 94: 'nos', 103: 'pim', 108: 'pcp', 109: 'snp', 132: 'sctp',
+};
+function asaCanonicalProtocol(protocol) {
+  const p = String(protocol == null ? 'ip' : protocol).toLowerCase();
+  return ASA_PROTOCOL_ALIASES[p] || p;
+}
 
 // Port value (number or ASA name) -> port number string; unknown names are
 // kept as written so they still display.
@@ -79,14 +136,20 @@ function asaPortNumber(protocol, port) {
 }
 
 // (protocol, destination port spec) -> service combos. `tcp-udp` expands to one
-// combo per protocol. eq -> that port; range -> a range (scored on its first
-// port, as before); lt/gt/neq or no spec -> any destination port (conservative).
+// combo per protocol. eq -> that port; range -> a range (scored on the worst
+// flagged port inside it); a range covering every port, lt/gt/neq, or no spec
+// -> any destination port (conservative).
 function asaServiceCombos(protocol, spec) {
-  const protos = protocol === 'tcp-udp' ? ['tcp', 'udp'] : [protocol || 'ip'];
+  const canon = asaCanonicalProtocol(protocol);
+  const protos = canon === 'tcp-udp' ? ['tcp', 'udp'] : [canon];
   return protos.map(p => {
     if (spec && spec.op === 'eq') return { protocol: p, destPort: asaPortNumber(p, spec.port) };
     if (spec && spec.op === 'range') {
-      return { protocol: p, destPort: asaPortNumber(p, spec.start), destPortEnd: asaPortNumber(p, spec.end), isRange: true };
+      const lo = asaPortNumber(p, spec.start), hi = asaPortNumber(p, spec.end);
+      if (/^\d+$/.test(lo) && /^\d+$/.test(hi) && Math.min(+lo, +hi) <= 1 && Math.max(+lo, +hi) >= 65535) {
+        return { protocol: p, destPort: null }; // the whole port space
+      }
+      return { protocol: p, destPort: lo, destPortEnd: hi, isRange: true };
     }
     return { protocol: p, destPort: null };
   });
@@ -149,6 +212,12 @@ function resolveProtocolRef(config, protoRef, seen) {
 function resolveRuleServices(config, entry) {
   // Case 1: destination service object/object-group (`permit tcp A B object-group SVC`)
   if (entry.service) {
+    // An icmp-type object-group in the ICMP argument (`permit icmp A B
+    // object-group ICMP-TYPES`) narrows ICMP types; the protocol stays ICMP.
+    const g = entry.service.ref === 'group' ? config.groups[entry.service.name] : null;
+    if (g && g.type === 'icmp-type') {
+      return resolveProtocolRef(config, entry.protocol).map(p => ({ protocol: asaCanonicalProtocol(p), destPort: null }));
+    }
     const svcList = resolveServiceRef(config, entry.service);
     if (svcList.length) {
       return svcList.map(s => {
@@ -174,6 +243,32 @@ function resolveRuleServices(config, entry) {
   let combos = [];
   for (const proto of protocols) combos = combos.concat(asaServiceCombos(proto, entry.destPort));
   return combos.length ? combos : [{ protocol: 'ip', destPort: null }];
+}
+
+// Risk for one service combo. A port RANGE scores as the worst flagged port
+// inside it (as PAN-OS does), so `range 1024 65535` carries RDP/SQL/etc.
+// instead of its first port. ICMPv6 scores like ICMP.
+function asaServiceRisk(combo) {
+  const p = combo.protocol;
+  if (combo.isRange && combo.destPort != null && combo.destPortEnd != null) {
+    const a = parseInt(combo.destPort, 10), b = parseInt(combo.destPortEnd, 10);
+    if (isFinite(a) && isFinite(b)) {
+      const lo = Math.min(a, b), hi = Math.max(a, b);
+      let worst = null;
+      for (const key of Object.keys(SERVICE_RISK_TABLE)) {
+        const slash = key.indexOf('/');
+        const port = parseInt(key.slice(slash + 1), 10);
+        if (key.slice(0, slash) === p && port >= lo && port <= hi) {
+          const e = SERVICE_RISK_TABLE[key];
+          if (!worst || e.score > worst.score) worst = e;
+        }
+      }
+      if (worst) return worst;
+      return { score: DEFAULT_SERVICE_RISK, name: `${p}/${lo}-${hi}`, note: 'Port range, no flagged port inside' };
+    }
+  }
+  if (p === 'icmp6' && combo.destPort == null) return Object.assign({}, lookupServiceRisk('icmp', null), { name: 'ICMPv6' });
+  return lookupServiceRisk(p, combo.destPort);
 }
 
 function scopeContainsMultipleHosts(resolvedEndpoint) {
@@ -239,15 +334,16 @@ function scoreEntry(config, entry, direction) {
   const dstScope = classifyEndpointScope(dstResolved);
 
   const serviceCombos = resolveRuleServices(config, entry);
-  // "any port" if any resolved combo has no destPort restriction, or protocol is bare ip/gre/esp etc with no port concept
-  const isAnyPort = serviceCombos.some(c => !c.destPort);
+  // "any port" = IP, or tcp/udp with no destination-port restriction. ICMP,
+  // GRE, ESP, ... have no ports, so they don't get the any-port bump.
+  const isAnyPort = servicesAreUnrestricted(serviceCombos);
 
   // worst-case service risk across all resolved protocol/port combos. Looked up
   // before exposure because exposure's subnet-penalty treatment depends on
   // this service's subnetPenaltyEligible flag.
   let worstService = { score: 0, name: 'n/a', note: '' };
   for (const combo of serviceCombos) {
-    const r = lookupServiceRisk(combo.protocol, combo.destPort);
+    const r = asaServiceRisk(combo);
     if (r.score > worstService.score) worstService = r;
   }
 
@@ -272,6 +368,20 @@ function scoreEntry(config, entry, direction) {
     direction,
     logging,
   };
+}
+
+// Small labels shown next to a rule's action (row.tags, rendered by ui.js).
+function asaEntryTags(entry, app) {
+  const tags = [];
+  if (app && app.controlPlane) {
+    tags.push({ label: 'CONTROL-PLANE', title: 'Applied with control-plane: filters traffic TO the ASA itself, not through traffic.' });
+  }
+  if (entry.user) tags.push({ label: 'USER', title: `Identity firewall: ${entry.user.kind} ${entry.user.value}` });
+  const sg = [entry.srcSecurityGroup && `source ${entry.srcSecurityGroup.kind} ${entry.srcSecurityGroup.value}`,
+    entry.dstSecurityGroup && `destination ${entry.dstSecurityGroup.kind} ${entry.dstSecurityGroup.value}`].filter(Boolean);
+  if (sg.length) tags.push({ label: 'SGT', title: `TrustSec security group: ${sg.join('; ')}` });
+  if (entry.timeRange) tags.push({ label: 'TIME-RANGE', title: `Active only during time-range ${entry.timeRange}` });
+  return tags;
 }
 
 // Build the full list of rules-to-display: real ACL entries (on applied ACLs only)
@@ -311,12 +421,18 @@ function buildRuleset(config, options) {
   const role = options.firewallRole || detectASARole(config);
   const rows = [];
 
-  // Determine which ACLs are actually applied, and to which interface/direction
+  // Determine which ACLs are actually applied, and how: inbound/outbound on an
+  // interface, control-plane (to-the-box), or global (inbound on every interface).
   const appliedAcls = new Set(config.accessGroups.map(ag => ag.aclName));
-  const aclApplication = {}; // aclName -> [{interface, direction}]
+  const aclApplication = {}; // aclName -> [{interface, direction, global, controlPlane}]
   for (const ag of config.accessGroups) {
     if (!aclApplication[ag.aclName]) aclApplication[ag.aclName] = [];
-    aclApplication[ag.aclName].push({ interface: ag.interface, direction: ag.direction });
+    aclApplication[ag.aclName].push({
+      interface: ag.global ? 'global' : ag.interface,
+      direction: ag.direction,
+      global: !!ag.global,
+      controlPlane: !!ag.controlPlane,
+    });
   }
 
   let ruleId = 0;
@@ -337,25 +453,28 @@ function buildRuleset(config, options) {
       if (rec.action === 'permit') creditByEntry.set(aceEntries[i], computeRuleBuyback(rec, aclRecords));
     });
 
-    // Per-ACL sequence number, restarting at 1 for each ACL, in original config order.
-    // Inactive ACEs still consume a number (matching "show access-list" / ASDM), so the
-    // numbering doesn't shift depending on whether inactive rules are currently shown.
+    // Per-ACL line number, restarting at 1 for each ACL, in original config order.
+    // Remarks and inactive ACEs consume a number, exactly like the line numbers
+    // in `show access-list`, so the numbers match the device.
     let seq = 0;
 
     for (const entry of config.acls[aclName]) {
+      seq += 1;
       if (entry.remark) {
-        rows.push({ id: ruleId++, type: 'remark', aclName, text: entry.remark });
+        rows.push({ id: ruleId++, type: 'remark', aclName, ruleNumber: seq, text: entry.remark });
         continue;
       }
 
-      seq += 1;
       const ruleNumber = seq;
       const buyback = creditByEntry.get(entry);
       // Direction (and therefore the score) can differ per application when the
       // same ACL is bound to multiple interfaces, so score inside the loop.
       for (const app of applications) {
         const orderKey = interfaceOrderKey(config, app.interface);
-        const direction = asaDirection(config, app.interface, app.direction, role);
+        // A global rule applies inbound on every interface, the internet edge
+        // included, so it is scored as ingress (the conservative direction).
+        const direction = app.global ? (role === 'internal' ? 'internal' : 'ingress')
+          : asaDirection(config, app.interface, app.direction, role);
         const scored = scoreEntry(config, entry, direction);
         // Buyback credit is direction-independent; the in-context floor uses this
         // application's own exposure/score.
@@ -377,30 +496,46 @@ function buildRuleset(config, options) {
           interface: app.interface,
           direction: app.direction,
           // Strict: an ACL only knows the interface it is bound to. Inbound = that
-          // interface is the source side; outbound = the destination side.
-          fromZones: app.direction === 'in' ? [app.interface] : [],
-          toZones: app.direction === 'out' ? [app.interface] : [],
+          // interface is the source side; outbound = the destination side. A
+          // global ACL is inbound on every interface (wildcard source zone).
+          fromZones: app.global ? ['any'] : (app.direction === 'in' ? [app.interface] : []),
+          toZones: !app.global && app.direction === 'out' ? [app.interface] : [],
           implicit: false,
           inactive: !!entry.inactive,
+          tags: asaEntryTags(entry, app),
           defaultOrder: { level: orderKey.level, ifName: orderKey.name, ruleNumber },
         });
       }
     }
   }
 
-  // Synthesize implicit permit any/any for unprotected higher->lower security-level pairs
-  const ifNames = Object.keys(config.interfaces).filter(nm => config.interfaces[nm].securityLevel !== null);
-  const protectedInbound = new Set(); // interfaces that have an inbound ACL applied
+  // Synthesize the implicit permit (Cisco: "traffic from a higher security
+  // interface to a lower security interface is allowed through by default"):
+  // - only for interfaces that can pass through traffic (not management-only,
+  //   not shut down);
+  // - not when the source interface has an inbound (non-control-plane) ACL;
+  // - not at all once a global ACL exists: Cisco's order of operations is
+  //   interface rule -> global rule -> implicit deny;
+  // - equal security levels too when `same-security-traffic permit
+  //   inter-interface` is configured.
+  const hasGlobal = config.accessGroups.some(ag => ag.global);
+  const sameSecurity = !!(config.flags && config.flags.sameSecurityInter);
+  const ifNames = Object.keys(config.interfaces).filter(nm => {
+    const f = config.interfaces[nm];
+    return f.securityLevel !== null && f.securityLevel !== undefined && !f.managementOnly && !f.shutdown;
+  });
+  const protectedInbound = new Set(); // interfaces that have an inbound through-traffic ACL applied
   for (const ag of config.accessGroups) {
-    if (ag.direction === 'in') protectedInbound.add(ag.interface);
+    if (ag.direction === 'in' && !ag.global && !ag.controlPlane) protectedInbound.add(ag.interface);
   }
 
-  for (const highIf of ifNames) {
+  for (const highIf of (hasGlobal ? [] : ifNames)) {
     const highLevel = config.interfaces[highIf].securityLevel;
     for (const lowIf of ifNames) {
       if (highIf === lowIf) continue;
       const lowLevel = config.interfaces[lowIf].securityLevel;
-      if (highLevel <= lowLevel) continue; // only higher -> lower is implicitly permitted
+      if (highLevel < lowLevel) continue;
+      if (highLevel === lowLevel && !sameSecurity) continue; // equal levels need same-security-traffic
       // Traffic flows from highIf (ingress on high side) to lowIf. It is blocked only if
       // highIf has an inbound ACL applied (which would replace the implicit permit with explicit rules).
       if (protectedInbound.has(highIf)) continue;
@@ -408,7 +543,7 @@ function buildRuleset(config, options) {
         action: 'permit',
         score: 100,
         band: riskBand(100),
-        exposure: { score: 100, label: 'any \u2194 any (implicit)' },
+        exposure: { score: 100, label: 'any ↔ any (implicit)' },
         service: { score: 0, name: 'any' },
         services: [{ protocol: 'ip', destPort: null }],
         srcResolved: { kind: 'any' },
@@ -419,10 +554,13 @@ function buildRuleset(config, options) {
           flagged: true,
           severity: 'high',
           label: 'No logging',
-          detail: 'Implicit permit \u2014 there is no ACE to attach a log directive to, so this traffic is never logged.',
+          detail: 'Implicit permit — there is no ACE to attach a log directive to, so this traffic is never logged.',
         },
       };
       const highOrder = interfaceOrderKey(config, highIf);
+      const note = highLevel === lowLevel
+        ? `No inbound ACL on '${highIf}' and same-security-traffic permit inter-interface is enabled — traffic to '${lowIf}' (same level ${lowLevel}) is implicitly permitted.`
+        : `No inbound ACL on '${highIf}' (level ${highLevel}) — default ASA behavior implicitly permits all traffic to '${lowIf}' (level ${lowLevel}).`;
       rows.push({
         id: ruleId++,
         type: 'rule',
@@ -430,12 +568,12 @@ function buildRuleset(config, options) {
         ruleNumber: null,
         entry: { action: 'permit', protocol: { ref: 'literal', name: 'ip' }, src: { kind: 'any' }, dst: { kind: 'any' } },
         scored,
-        interface: `${highIf} \u2192 ${lowIf}`,
+        interface: `${highIf} → ${lowIf}`,
         direction: 'implicit',
         fromZones: [highIf],
         toZones: [lowIf],
         implicit: true,
-        implicitNote: `No inbound ACL on '${highIf}' (level ${highLevel}) \u2014 default ASA behavior implicitly permits all traffic to '${lowIf}' (level ${lowLevel}).`,
+        implicitNote: note,
         // Implicit rules sort after all explicit rules for their source interface, grouped by that interface's security order.
         defaultOrder: { level: highOrder.level, ifName: highOrder.name, ruleNumber: Infinity },
       });
@@ -449,12 +587,13 @@ function buildRuleset(config, options) {
 // ASA-specific logging classification
 // ============================================================
 // ASA log directive grammar: "log [level] [interval secs]" | "log disable" |
-// "log default". This is ASA-specific syntax/semantics (parsed into
-// entry.logSetting by parser.js); other vendors express logging differently
-// and need their own classifyLogging() in their own resolve.js. The
-// resulting shape — { flagged, severity, label, detail } — is the
-// vendor-neutral contract ui.js expects, and SYSLOG_LEVEL_NAMES (shared/logging.js)
-// supplies the universal level-name lookup.
+// "log default". Cisco: with no log option (= `log default`) the ASA still logs
+// every DENIED packet with syslog 106023; a bare `log` switches the ACE to
+// 106100 with hit counts. So on ASA a deny is only silent with `log disable`,
+// while a permit without `log` produces no per-ACE message. The resulting
+// shape - { flagged, severity, label, detail } - is the vendor-neutral
+// contract ui.js expects, and SYSLOG_LEVEL_NAMES (shared/logging.js) supplies
+// the universal level-name lookup.
 
 // Classifies an ACE's logging configuration for display + flagging.
 // Returns { flagged, label, detail } where `flagged` means "no effective per-hit logging".
@@ -462,14 +601,21 @@ function classifyLogging(entry) {
   const setting = entry.logSetting;
   const isDeny = entry.action === 'deny';
 
-  if (!setting) {
+  if (!setting || setting.mode === 'default-behavior') {
+    const how = setting ? "'log default'" : 'No log keyword';
+    if (isDeny) {
+      return {
+        flagged: false,
+        severity: 'none',
+        label: 'Default (106023)',
+        detail: `${how} — the ASA logs each denied packet with syslog 106023 by default. Add 'log' for message 106100 with per-ACE hit counts and an interval.`,
+      };
+    }
     return {
       flagged: true,
-      severity: isDeny ? 'high' : 'medium',
+      severity: 'medium',
       label: 'No logging',
-      detail: isDeny
-        ? 'No log keyword \u2014 denied traffic (possible recon/attack attempts) will not generate a per-hit syslog message.'
-        : 'No log keyword \u2014 this permit generates no per-hit syslog message.',
+      detail: `${how} — this permit generates no per-hit syslog message.`,
     };
   }
   if (setting.mode === 'disabled') {
@@ -477,15 +623,7 @@ function classifyLogging(entry) {
       flagged: true,
       severity: isDeny ? 'high' : 'medium',
       label: 'Logging disabled',
-      detail: `'log disable' explicitly suppresses syslog messages for this ACE${isDeny ? ' \u2014 denied traffic will be silent' : ''}.`,
-    };
-  }
-  if (setting.mode === 'default-behavior') {
-    return {
-      flagged: true,
-      severity: isDeny ? 'high' : 'medium',
-      label: 'Logging disabled',
-      detail: `'log default' reverts to the ASA's built-in logging behavior for this ACE, which does not include a per-hit message${isDeny ? ' \u2014 denied traffic will be silent' : ''}.`,
+      detail: `'log disable' explicitly suppresses syslog messages for this ACE${isDeny ? ' — denied traffic will be silent' : ''}.`,
     };
   }
   // mode === 'level'
@@ -494,9 +632,9 @@ function classifyLogging(entry) {
   return {
     flagged: false,
     severity: 'none',
-    label: isBareDefaultLog ? `Default (6 \u2013 ${name})` : `${setting.level} \u2013 ${name}`,
+    label: isBareDefaultLog ? `Default (6 – ${name})` : `${setting.level} – ${name}`,
     detail: isBareDefaultLog
-      ? "Bare 'log' keyword \u2014 ASA defaults to level 6 (Informational)."
+      ? "Bare 'log' keyword — ASA defaults to level 6 (Informational)."
       : `Explicit log level ${setting.level} (${name}).`,
   };
 }
@@ -512,7 +650,7 @@ function classifyLogging(entry) {
 function detectASAConfig(text) {
   let score = 0;
   if (/^\s*access-list\s+\S+\s+(extended|remark)\s/m.test(text)) score += 3;
-  if (/^\s*access-group\s+\S+\s+(in|out)\s+interface\s/m.test(text)) score += 3;
+  if (/^\s*access-group\s+\S+\s+((in|out)\s+interface\s|global\b)/m.test(text)) score += 3;
   if (/^\s*nameif\s+\S+/m.test(text)) score += 2;
   if (/^\s*security-level\s+\d+/m.test(text)) score += 2;
   if (/^\s*boot\s+system\s+disk\d+:/m.test(text)) score += 2; // ASA image boot line
