@@ -44,7 +44,56 @@ function resolveEndpoint(config, endpoint) {
   return { kind: 'unknown' };
 }
 
-// Resolve a service reference (object / object-group) down to a flat list of {protocol, destPort}
+// ASA prints well-known ports by name in `show running-config` (`eq ssh`,
+// `eq www`, `range ftp-data ftp`). The shared risk table is keyed by number,
+// so names are translated here (ASA literal port names, per protocol).
+const ASA_PORT_NAMES = {
+  tcp: {
+    aol: 5190, bgp: 179, chargen: 19, cifs: 3020, 'citrix-ica': 1494, cmd: 514, ctiqbe: 2748,
+    daytime: 13, discard: 9, domain: 53, echo: 7, exec: 512, finger: 79, ftp: 21, 'ftp-data': 20,
+    gopher: 70, h323: 1720, hostname: 101, http: 80, https: 443, ident: 113, imap4: 143, irc: 194,
+    kerberos: 88, klogin: 543, kshell: 544, ldap: 389, ldaps: 636, login: 513, lotusnotes: 1352,
+    lpd: 515, 'netbios-ssn': 139, nfs: 2049, nntp: 119, 'pcanywhere-data': 5631, 'pim-auto-rp': 496,
+    pop2: 109, pop3: 110, pptp: 1723, rsh: 514, rtsp: 554, sip: 5060, smtp: 25, sqlnet: 1521,
+    ssh: 22, sunrpc: 111, tacacs: 49, talk: 517, telnet: 23, uucp: 540, whois: 43, www: 80,
+  },
+  udp: {
+    biff: 512, bootpc: 68, bootps: 67, cifs: 3020, discard: 9, dnsix: 195, domain: 53, echo: 7,
+    http: 80, isakmp: 500, kerberos: 88, 'mobile-ip': 434, nameserver: 42, 'netbios-dgm': 138,
+    'netbios-ns': 137, nfs: 2049, ntp: 123, 'pcanywhere-status': 5632, 'pim-auto-rp': 496,
+    radius: 1645, 'radius-acct': 1646, rip: 520, 'secureid-udp': 5510, sip: 5060, snmp: 161,
+    snmptrap: 162, sunrpc: 111, syslog: 514, tacacs: 49, talk: 517, tftp: 69, time: 37,
+    vxlan: 4789, who: 513, www: 80, xdmcp: 177,
+  },
+};
+
+// Port value (number or ASA name) -> port number string; unknown names are
+// kept as written so they still display.
+function asaPortNumber(protocol, port) {
+  if (port == null) return null;
+  const s = String(port).toLowerCase();
+  if (/^\d+$/.test(s)) return s;
+  const table = ASA_PORT_NAMES[protocol] || {};
+  const n = table[s] != null ? table[s] : (ASA_PORT_NAMES.tcp[s] != null ? ASA_PORT_NAMES.tcp[s] : ASA_PORT_NAMES.udp[s]);
+  return n != null ? String(n) : String(port);
+}
+
+// (protocol, destination port spec) -> service combos. `tcp-udp` expands to one
+// combo per protocol. eq -> that port; range -> a range (scored on its first
+// port, as before); lt/gt/neq or no spec -> any destination port (conservative).
+function asaServiceCombos(protocol, spec) {
+  const protos = protocol === 'tcp-udp' ? ['tcp', 'udp'] : [protocol || 'ip'];
+  return protos.map(p => {
+    if (spec && spec.op === 'eq') return { protocol: p, destPort: asaPortNumber(p, spec.port) };
+    if (spec && spec.op === 'range') {
+      return { protocol: p, destPort: asaPortNumber(p, spec.start), destPortEnd: asaPortNumber(p, spec.end), isRange: true };
+    }
+    return { protocol: p, destPort: null };
+  });
+}
+
+// Resolve a service reference (object / object-group) down to a flat list of
+// {protocol, destPort, destPortEnd?, isRange?} combos.
 function resolveServiceRef(config, ref, seen) {
   seen = seen || new Set();
   if (!ref) return [];
@@ -52,8 +101,8 @@ function resolveServiceRef(config, ref, seen) {
     if (seen.has('obj:' + ref.name)) return [];
     seen.add('obj:' + ref.name);
     const obj = config.objects[ref.name];
-    if (!obj) return [{ protocol: 'tcp', destPort: null, unresolved: true, name: ref.name }];
-    return [{ protocol: obj.protocol, destPort: obj.destPort, srcPort: obj.srcPort, name: ref.name }];
+    if (!obj || obj.type !== 'service') return [{ protocol: 'tcp', destPort: null, unresolved: true, name: ref.name }];
+    return asaServiceCombos(obj.protocol, obj.destSpec).map(c => Object.assign(c, { name: ref.name }));
   }
   if (ref.ref === 'group') {
     if (seen.has('grp:' + ref.name)) return [];
@@ -64,7 +113,7 @@ function resolveServiceRef(config, ref, seen) {
     for (const mem of grp.members) {
       if (mem.ref === 'object') results = results.concat(resolveServiceRef(config, { ref: 'object', name: mem.name }, seen));
       else if (mem.ref === 'group') results = results.concat(resolveServiceRef(config, { ref: 'group', name: mem.name }, seen));
-      else if (mem.ref === 'inline') results.push({ protocol: mem.protocol, destPort: mem.destPort, srcPort: mem.srcPort });
+      else if (mem.ref === 'inline') results = results.concat(asaServiceCombos(mem.protocol, mem.destSpec));
     }
     return results;
   }
@@ -95,27 +144,35 @@ function resolveProtocolRef(config, protoRef, seen) {
   return ['ip'];
 }
 
-// Build a flat list of {protocol, destPort} service combos for a rule, given
-// the ACL entry's protocol field, srcPort/destPort (literal eq), and service ref.
+// Build a flat list of service combos for a rule from the ACL entry's protocol
+// field, its destination port spec, and/or its service object/object-group.
 function resolveRuleServices(config, entry) {
-  // Case 1: destination service object/object-group specified (entry.service)
+  // Case 1: destination service object/object-group (`permit tcp A B object-group SVC`)
   if (entry.service) {
     const svcList = resolveServiceRef(config, entry.service);
-    if (svcList.length) return svcList.map(s => ({ protocol: s.protocol || 'tcp', destPort: s.destPort }));
-  }
-  // Case 2: protocol field itself is object/object-group (protocol object-group, e.g. TCPUDP)
-  const protocols = resolveProtocolRef(config, entry.protocol);
-  const destPortSpec = entry.destPort; // {op, port} | {op:'range', start, end}
-  const combos = [];
-  for (const proto of protocols) {
-    if (destPortSpec) {
-      if (destPortSpec.op === 'eq') combos.push({ protocol: proto, destPort: destPortSpec.port });
-      else if (destPortSpec.op === 'range') combos.push({ protocol: proto, destPort: destPortSpec.start, destPortEnd: destPortSpec.end, isRange: true });
-      else combos.push({ protocol: proto, destPort: null });
-    } else {
-      combos.push({ protocol: proto, destPort: null });
+    if (svcList.length) {
+      return svcList.map(s => {
+        const c = { protocol: s.protocol || 'tcp', destPort: s.destPort };
+        if (s.isRange) { c.destPortEnd = s.destPortEnd; c.isRange = true; }
+        return c;
+      });
     }
   }
+  // Case 2: a SERVICE object/object-group in the protocol position
+  // (`permit object-group SVC A B` / `permit object SVC A B`) carries the ports
+  // itself - resolve it as a service, not just for its protocol names.
+  const pr = entry.protocol;
+  if (pr && pr.ref === 'group' && config.groups[pr.name] && config.groups[pr.name].type === 'service') {
+    const list = resolveServiceRef(config, { ref: 'group', name: pr.name });
+    if (list.length) return list.map(s => { const c = Object.assign({}, s); delete c.name; delete c.unresolved; return c; });
+  }
+  if (pr && pr.ref === 'object' && config.objects[pr.name] && config.objects[pr.name].type === 'service') {
+    return resolveServiceRef(config, { ref: 'object', name: pr.name }).map(s => { const c = Object.assign({}, s); delete c.name; return c; });
+  }
+  // Case 3: protocol literal / protocol object-group, with an optional port spec
+  const protocols = resolveProtocolRef(config, entry.protocol);
+  let combos = [];
+  for (const proto of protocols) combos = combos.concat(asaServiceCombos(proto, entry.destPort));
   return combos.length ? combos : [{ protocol: 'ip', destPort: null }];
 }
 

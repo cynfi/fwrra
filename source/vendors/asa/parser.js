@@ -75,14 +75,10 @@ function parseASAConfig(text) {
     if ((m = line.match(/^object\s+service\s+(\S+)/))) {
       const name = m[1];
       const { block, nextIdx } = peekIndentedBlock(i);
-      const obj = { type: 'service', name, protocol: null, srcPort: null, destPort: null };
+      const obj = { type: 'service', name, protocol: null, srcSpec: null, destSpec: null, icmpType: null };
       for (const bl of block) {
-        let mm;
-        if ((mm = bl.match(/^service\s+(\S+)(?:\s+source\s+eq\s+(\S+))?(?:\s+destination\s+eq\s+(\S+))?/))) {
-          obj.protocol = mm[1];
-          if (mm[2]) obj.srcPort = mm[2];
-          if (mm[3]) obj.destPort = mm[3];
-        }
+        const mm = bl.match(/^service\s+(.+)$/);
+        if (mm) Object.assign(obj, parseServiceTokens(tokenize(mm[1])));
       }
       objects[name] = obj;
       i = nextIdx;
@@ -114,17 +110,14 @@ function parseASAConfig(text) {
       for (const bl of block) {
         let mm;
         if ((mm = bl.match(/^service-object\s+object\s+(\S+)/))) grp.members.push({ ref: 'object', name: mm[1] });
-        else if ((mm = bl.match(/^service-object\s+(tcp|udp|tcp-udp)\s+(?:source\s+eq\s+(\S+)\s+)?destination\s+eq\s+(\S+)/))) {
-          grp.members.push({ ref: 'inline', protocol: mm[1], srcPort: mm[2] || null, destPort: mm[3] });
+        else if ((mm = bl.match(/^service-object\s+(.+)$/))) {
+          grp.members.push(Object.assign({ ref: 'inline' }, parseServiceTokens(tokenize(mm[1]))));
         }
-        else if ((mm = bl.match(/^service-object\s+(tcp|udp|tcp-udp)\s+eq\s+(\S+)/))) {
-          grp.members.push({ ref: 'inline', protocol: mm[1], srcPort: null, destPort: mm[2] });
-        }
-        else if ((mm = bl.match(/^service-object\s+(\S+)$/))) {
-          grp.members.push({ ref: 'inline', protocol: mm[1], srcPort: null, destPort: null });
-        }
-        else if ((mm = bl.match(/^port-object\s+eq\s+(\S+)/))) {
-          grp.members.push({ ref: 'inline', protocol: proto || 'tcp', srcPort: null, destPort: mm[1] });
+        else if ((mm = bl.match(/^port-object\s+(.+)$/))) {
+          // typed group (`object-group service NAME tcp|udp|tcp-udp`): the group's
+          // protocol applies to every port-object
+          const ps = parsePortSpec(tokenize(mm[1]), 0);
+          if (ps) grp.members.push({ ref: 'inline', protocol: proto || 'tcp', srcSpec: null, destSpec: ps.spec, icmpType: null });
         }
         else if ((mm = bl.match(/^group-object\s+(\S+)/))) grp.members.push({ ref: 'group', name: mm[1] });
       }
@@ -314,5 +307,31 @@ function parsePortSpec(tokens, idx) {
   if (t === 'gt') return { spec: { op: 'gt', port: tokens[idx + 1] }, nextIdx: idx + 2 };
   if (t === 'neq') return { spec: { op: 'neq', port: tokens[idx + 1] }, nextIdx: idx + 2 };
   return null;
+}
+
+// Parses the body of a `service ...` (object service) or `service-object ...`
+// line: "<proto> [source <op> ..] [destination <op> ..]", the legacy form
+// "<proto> <op> .." (an operator with no keyword is the DESTINATION port), or
+// "icmp <type>". <op> is eq/range/lt/gt/neq (parsePortSpec). Port values stay as
+// written (names like `ssh` are translated in resolve.js).
+function parseServiceTokens(tokens) {
+  const out = { protocol: tokens[0] || null, srcSpec: null, destSpec: null, icmpType: null };
+  let i = 1;
+  while (i < tokens.length) {
+    const t = tokens[i];
+    if (t === 'source' || t === 'destination') {
+      const r = parsePortSpec(tokens, i + 1);
+      if (r) {
+        if (t === 'source') out.srcSpec = r.spec; else out.destSpec = r.spec;
+        i = r.nextIdx;
+      } else i++;
+      continue;
+    }
+    const r = parsePortSpec(tokens, i);
+    if (r) { out.destSpec = r.spec; i = r.nextIdx; continue; }
+    if (/^icmp/.test(out.protocol || '') && !out.icmpType) out.icmpType = t;
+    i++;
+  }
+  return out;
 }
 

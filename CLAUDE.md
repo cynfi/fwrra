@@ -433,6 +433,14 @@ with them unless a vendor's model genuinely doesn't fit:
   `Destination Group` are the last two columns of both the rules and VPN-rule
   CSVs. Non-group endpoints keep their on-screen text. Every vendor must resolve
   `srcResolved`/`dstResolved` for deny rules too (ASA's deny shortcut now does).
+- **ASA services.** `show running-config` prints ports by name (`eq ssh`,
+  `range ftp-data ftp`); `ASA_PORT_NAMES` in `vendors/asa/resolve.js` translates
+  them to numbers before the shared risk lookup (the risk table is numeric).
+  A service `object-group` / `object` in the protocol position (`permit
+  object-group SVC A B`) is resolved as a service, keeping its ports. `tcp-udp`
+  expands to one tcp and one udp combo. `lt`/`gt`/`neq` and source-only service
+  objects mean "any destination port" (conservative); ranges score on their first
+  port. Tests: `tests/asa-services.test.js`.
 - **Risk analysis toggle.** A header switch (`#riskToggle`, on by default) puts
   `body.no-risk` on the page; everything score-dependent carries `.risk-only`
   and is hidden by CSS, with small JS guards for sort/filter/CSV/footer/detail.
